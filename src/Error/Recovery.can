@@ -1,0 +1,153 @@
+module Error.Recovery exposing
+    ( Strategy(..)
+    , RetryConfig
+    , defaultRetryConfig
+    , applyStrategy
+    , shouldRetry
+    , nextDelay
+    , customRetryConfig
+    )
+
+{-| Recovery strategies for error handling in Canopy applications.
+
+Provides composable recovery strategies that determine what to do
+when an error occurs. Strategies include retrying the failed operation
+with exponential backoff, resetting the model to a known-good state,
+or escalating the error to a parent boundary.
+
+# Strategy
+@docs Strategy
+
+# Retry Configuration
+@docs RetryConfig, defaultRetryConfig, customRetryConfig
+
+# Using Strategies
+@docs applyStrategy, shouldRetry, nextDelay
+-}
+
+import Basics exposing (..)
+import Error exposing (AppError)
+import Maybe exposing (Maybe(..))
+import String exposing (String)
+
+
+{-| A recovery strategy that determines how to respond to an error.
+
+  - `Retry` - retry the failed operation using the given retry config
+  - `ResetModel` - reset to a safe state using the provided function
+  - `Redirect` - navigate to a different route (stored as a String path)
+  - `Escalate` - propagate the error to a parent error boundary
+
+-}
+type Strategy model
+    = Retry RetryConfig
+    | ResetModel (model -> model)
+    | Redirect String
+    | Escalate
+
+
+{-| Configuration for retry behavior with exponential backoff.
+
+  - `maxAttempts` - maximum number of retry attempts
+  - `initialDelay` - delay before the first retry in milliseconds
+  - `maxDelay` - maximum delay between retries in milliseconds
+  - `backoffMultiplier` - multiply delay by this factor after each attempt
+
+-}
+type alias RetryConfig =
+    { maxAttempts : Int
+    , initialDelay : Int
+    , maxDelay : Int
+    , backoffMultiplier : Float
+    }
+
+
+{-| Default retry configuration: 3 attempts, 1000ms initial delay,
+2.0x backoff multiplier, 10000ms maximum delay.
+-}
+defaultRetryConfig : RetryConfig
+defaultRetryConfig =
+    { maxAttempts = 3
+    , initialDelay = 1000
+    , maxDelay = 10000
+    , backoffMultiplier = 2.0
+    }
+
+
+{-| Create a custom retry configuration.
+
+    customRetryConfig
+        { maxAttempts = 5
+        , initialDelay = 500
+        , maxDelay = 30000
+        , backoffMultiplier = 1.5
+        }
+-}
+customRetryConfig :
+    { maxAttempts : Int
+    , initialDelay : Int
+    , maxDelay : Int
+    , backoffMultiplier : Float
+    }
+    -> RetryConfig
+customRetryConfig config =
+    { maxAttempts = config.maxAttempts
+    , initialDelay = config.initialDelay
+    , maxDelay = config.maxDelay
+    , backoffMultiplier = config.backoffMultiplier
+    }
+
+
+{-| Determine whether another retry should be attempted given the
+current attempt number and the retry configuration.
+
+    shouldRetry defaultRetryConfig 1 == True
+    shouldRetry defaultRetryConfig 3 == False
+-}
+shouldRetry : RetryConfig -> Int -> Bool
+shouldRetry config currentAttempt =
+    currentAttempt < config.maxAttempts
+
+
+{-| Calculate the delay before the next retry attempt using exponential
+backoff. The delay is capped at `maxDelay`.
+
+    nextDelay defaultRetryConfig 0 == 1000
+    nextDelay defaultRetryConfig 1 == 2000
+    nextDelay defaultRetryConfig 2 == 4000
+-}
+nextDelay : RetryConfig -> Int -> Int
+nextDelay config attemptNumber =
+    let
+        rawDelay =
+            toFloat config.initialDelay * config.backoffMultiplier ^ toFloat attemptNumber
+    in
+    min config.maxDelay (round rawDelay)
+
+
+{-| Apply a recovery strategy to the model, returning the updated model
+and a description of the action to take. The caller is responsible for
+actually executing side effects like navigation or commands.
+
+Returns a tuple of (new model, action description) where the action
+description is:
+  - "retry" for Retry strategy
+  - "reset" for ResetModel strategy
+  - "redirect:<path>" for Redirect strategy
+  - "escalate" for Escalate strategy
+
+-}
+applyStrategy : Strategy model -> AppError -> model -> ( model, String )
+applyStrategy strategy _ model =
+    case strategy of
+        Retry _ ->
+            ( model, "retry" )
+
+        ResetModel resetFn ->
+            ( resetFn model, "reset" )
+
+        Redirect path ->
+            ( model, "redirect:" ++ path )
+
+        Escalate ->
+            ( model, "escalate" )

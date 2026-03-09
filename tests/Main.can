@@ -1,0 +1,19 @@
+module Main exposing (main)
+
+import Test exposing (Test, describe)
+import Test.Error as Error
+import Test.Error.RemoteData as RemoteData
+import Test.Error.Boundary as Boundary
+import Test.Error.Recovery as Recovery
+import Test.Error.Report as Report
+
+
+main : Test
+main =
+    describe "Canopy Error Boundary Tests"
+        [ Error.tests
+        , RemoteData.tests
+        , Boundary.tests
+        , Recovery.tests
+        , Report.tests
+        ]

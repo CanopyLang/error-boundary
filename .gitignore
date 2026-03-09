@@ -1,0 +1,5 @@
+canopy-stuff/
+elm-stuff/
+node_modules/
+*.dat
+*~

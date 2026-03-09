@@ -1,0 +1,437 @@
+module Error.RemoteData exposing
+    ( RemoteData(..)
+    , map
+    , mapError
+    , mapBoth
+    , andMap
+    , andThen
+    , toMaybe
+    , toResult
+    , fromResult
+    , withDefault
+    , isNotAsked
+    , isLoading
+    , isFailure
+    , isSuccess
+    , view
+    , merge
+    , toLoading
+    , append
+    , succeed
+    , fail
+    , unwrap
+    , map2
+    , map3
+    )
+
+{-| RemoteData represents the full lifecycle of an asynchronous operation.
+Instead of using a boolean `isLoading` flag and a `Maybe error` field,
+RemoteData encodes the state machine directly in the type system.
+
+This prevents impossible states such as "loading with data" or "error
+with no error value" that plague applications using ad-hoc state flags.
+
+# Type
+@docs RemoteData
+
+# Mapping
+@docs map, mapError, mapBoth
+
+# Chaining
+@docs andMap, andThen, map2, map3
+
+# Conversion
+@docs toMaybe, toResult, fromResult, succeed, fail
+
+# Unwrapping
+@docs withDefault, unwrap
+
+# Predicates
+@docs isNotAsked, isLoading, isFailure, isSuccess
+
+# View Helper
+@docs view
+
+# Combining
+@docs merge, append
+
+# State Transitions
+@docs toLoading
+-}
+
+import Basics exposing (..)
+import Html exposing (Html)
+import List
+import Maybe exposing (Maybe(..))
+import Result exposing (Result(..))
+
+
+{-| Represents the four states of an async data fetch:
+
+  - `NotAsked` - the request has not been initiated yet
+  - `Loading` - the request is in flight
+  - `Failure err` - the request failed with error `err`
+  - `Success data` - the request succeeded with value `data`
+
+-}
+type RemoteData err data
+    = NotAsked
+    | Loading
+    | Failure err
+    | Success data
+
+
+{-| Transform the success value of a RemoteData.
+
+    map String.toUpper (Success "hello") == Success "HELLO"
+    map String.toUpper Loading == Loading
+-}
+map : (a -> b) -> RemoteData err a -> RemoteData err b
+map f rd =
+    case rd of
+        NotAsked ->
+            NotAsked
+
+        Loading ->
+            Loading
+
+        Failure err ->
+            Failure err
+
+        Success a ->
+            Success (f a)
+
+
+{-| Transform the error value of a RemoteData.
+
+    mapError String.toUpper (Failure "bad") == Failure "BAD"
+    mapError String.toUpper (Success 42) == Success 42
+-}
+mapError : (e1 -> e2) -> RemoteData e1 a -> RemoteData e2 a
+mapError f rd =
+    case rd of
+        NotAsked ->
+            NotAsked
+
+        Loading ->
+            Loading
+
+        Failure err ->
+            Failure (f err)
+
+        Success a ->
+            Success a
+
+
+{-| Transform both the error and success values simultaneously.
+
+    mapBoth String.toUpper String.length (Success "hello") == Success 5
+    mapBoth String.toUpper String.length (Failure "bad") == Failure "BAD"
+-}
+mapBoth : (e1 -> e2) -> (a -> b) -> RemoteData e1 a -> RemoteData e2 b
+mapBoth fe fa rd =
+    case rd of
+        NotAsked ->
+            NotAsked
+
+        Loading ->
+            Loading
+
+        Failure err ->
+            Failure (fe err)
+
+        Success a ->
+            Success (fa a)
+
+
+{-| Apply a function wrapped in RemoteData to a value wrapped in
+RemoteData. Useful for building up multi-argument function applications.
+
+    succeed (\x y -> x + y)
+        |> andMap (Success 2)
+        |> andMap (Success 3)
+        == Success 5
+-}
+andMap : RemoteData err a -> RemoteData err (a -> b) -> RemoteData err b
+andMap rdVal rdFunc =
+    case rdFunc of
+        Success f ->
+            map f rdVal
+
+        Failure err ->
+            Failure err
+
+        Loading ->
+            Loading
+
+        NotAsked ->
+            NotAsked
+
+
+{-| Chain RemoteData operations. The function is only called on Success
+values; all other states pass through unchanged.
+
+    andThen (\x -> if x > 0 then Success x else Failure "negative") (Success 5)
+        == Success 5
+-}
+andThen : (a -> RemoteData err b) -> RemoteData err a -> RemoteData err b
+andThen f rd =
+    case rd of
+        NotAsked ->
+            NotAsked
+
+        Loading ->
+            Loading
+
+        Failure err ->
+            Failure err
+
+        Success a ->
+            f a
+
+
+{-| Apply a two-argument function to two RemoteData values.
+Both must be Success for the function to be applied.
+
+    map2 (+) (Success 2) (Success 3) == Success 5
+    map2 (+) (Failure "x") (Success 3) == Failure "x"
+-}
+map2 : (a -> b -> c) -> RemoteData err a -> RemoteData err b -> RemoteData err c
+map2 f rdA rdB =
+    andMap rdB (map f rdA)
+
+
+{-| Apply a three-argument function to three RemoteData values.
+All three must be Success for the function to be applied.
+-}
+map3 : (a -> b -> c -> d) -> RemoteData err a -> RemoteData err b -> RemoteData err c -> RemoteData err d
+map3 f rdA rdB rdC =
+    andMap rdC (andMap rdB (map f rdA))
+
+
+{-| Extract the success value as a Maybe. Returns Nothing for all
+non-success states.
+
+    toMaybe (Success 42) == Just 42
+    toMaybe Loading == Nothing
+-}
+toMaybe : RemoteData err a -> Maybe a
+toMaybe rd =
+    case rd of
+        Success a ->
+            Just a
+
+        _ ->
+            Nothing
+
+
+{-| Convert to a Result, if the RemoteData is in a terminal state
+(Success or Failure). Returns Nothing for NotAsked and Loading.
+
+    toResult (Success 42) == Just (Ok 42)
+    toResult (Failure "err") == Just (Err "err")
+    toResult Loading == Nothing
+-}
+toResult : RemoteData err a -> Maybe (Result err a)
+toResult rd =
+    case rd of
+        Success a ->
+            Just (Ok a)
+
+        Failure err ->
+            Just (Err err)
+
+        _ ->
+            Nothing
+
+
+{-| Convert a Result to RemoteData. Ok becomes Success, Err becomes Failure.
+
+    fromResult (Ok 42) == Success 42
+    fromResult (Err "bad") == Failure "bad"
+-}
+fromResult : Result err a -> RemoteData err a
+fromResult result =
+    case result of
+        Ok a ->
+            Success a
+
+        Err err ->
+            Failure err
+
+
+{-| Create a RemoteData in the Success state. Useful as a starting
+point for `andMap` chains.
+
+    succeed 42 == Success 42
+-}
+succeed : a -> RemoteData err a
+succeed a =
+    Success a
+
+
+{-| Create a RemoteData in the Failure state.
+
+    fail "something went wrong" == Failure "something went wrong"
+-}
+fail : err -> RemoteData err a
+fail err =
+    Failure err
+
+
+{-| Extract the success value, falling back to a default for all other states.
+
+    withDefault 0 (Success 42) == 42
+    withDefault 0 Loading == 0
+-}
+withDefault : a -> RemoteData err a -> a
+withDefault default rd =
+    case rd of
+        Success a ->
+            a
+
+        _ ->
+            default
+
+
+{-| Unwrap a RemoteData by providing handlers for the non-success states
+and extracting the success value directly.
+
+    unwrap "loading..." (\_ -> "error") identity (Success "hello") == "hello"
+    unwrap "loading..." (\_ -> "error") identity Loading == "loading..."
+-}
+unwrap : b -> (err -> b) -> (a -> b) -> RemoteData err a -> b
+unwrap default onError onSuccess rd =
+    case rd of
+        NotAsked ->
+            default
+
+        Loading ->
+            default
+
+        Failure err ->
+            onError err
+
+        Success a ->
+            onSuccess a
+
+
+{-| Check if RemoteData is in the NotAsked state. -}
+isNotAsked : RemoteData err a -> Bool
+isNotAsked rd =
+    case rd of
+        NotAsked ->
+            True
+
+        _ ->
+            False
+
+
+{-| Check if RemoteData is in the Loading state. -}
+isLoading : RemoteData err a -> Bool
+isLoading rd =
+    case rd of
+        Loading ->
+            True
+
+        _ ->
+            False
+
+
+{-| Check if RemoteData is in the Failure state. -}
+isFailure : RemoteData err a -> Bool
+isFailure rd =
+    case rd of
+        Failure _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| Check if RemoteData is in the Success state. -}
+isSuccess : RemoteData err a -> Bool
+isSuccess rd =
+    case rd of
+        Success _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| Render different UI for each state of RemoteData. This is the
+primary view helper that eliminates the need for case expressions
+in your view function.
+
+    RD.view
+        { notAsked = button [ onClick Load ] [ text "Load" ]
+        , loading = div [] [ text "Loading..." ]
+        , failure = \err -> div [] [ text (Error.toUserMessage err) ]
+        , success = \user -> div [] [ text user.name ]
+        }
+        model.userData
+-}
+view :
+    { notAsked : Html msg
+    , loading : Html msg
+    , failure : err -> Html msg
+    , success : data -> Html msg
+    }
+    -> RemoteData err data
+    -> Html msg
+view config rd =
+    case rd of
+        NotAsked ->
+            config.notAsked
+
+        Loading ->
+            config.loading
+
+        Failure err ->
+            config.failure err
+
+        Success data ->
+            config.success data
+
+
+{-| Merge two RemoteData values into a tuple. Both must succeed for
+the result to be Success. If either is in a non-terminal state,
+the "worst" state wins (NotAsked > Loading > Failure > Success).
+
+    merge (Success 1) (Success "a") == Success ( 1, "a" )
+    merge Loading (Success "a") == Loading
+-}
+merge :
+    RemoteData err a
+    -> RemoteData err b
+    -> RemoteData err ( a, b )
+merge rdA rdB =
+    map2 Tuple.pair rdA rdB
+
+
+{-| Transition a RemoteData to the Loading state. Useful for indicating
+a refresh is in progress while keeping the UI showing previous data
+via the model.
+
+    toLoading (Success 42) == Loading
+    toLoading NotAsked == Loading
+-}
+toLoading : RemoteData err a -> RemoteData err a
+toLoading _ =
+    Loading
+
+
+{-| Append two list RemoteData values. Both must succeed for the
+result to be Success with the concatenated lists. Useful for
+pagination.
+
+    append (Success [1, 2]) (Success [3, 4]) == Success [1, 2, 3, 4]
+    append Loading (Success [3, 4]) == Loading
+-}
+append :
+    RemoteData err (List a)
+    -> RemoteData err (List a)
+    -> RemoteData err (List a)
+append rdA rdB =
+    map2 (\a b -> a ++ b) rdA rdB

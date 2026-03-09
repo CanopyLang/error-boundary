@@ -1,0 +1,182 @@
+module Test.Error.Recovery exposing (main, tests)
+
+{-| Tests for the Error.Recovery module. -}
+
+import Basics exposing (..)
+import Error exposing (AppError, ErrorKind(..))
+import Error.Recovery as Recovery exposing (RetryConfig, Strategy(..))
+import String
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Error.Recovery"
+        [ defaultConfigTests
+        , customConfigTests
+        , shouldRetryTests
+        , nextDelayTests
+        , applyStrategyTests
+        ]
+
+
+defaultConfigTests : Test
+defaultConfigTests =
+    describe "defaultRetryConfig"
+        [ test "maxAttempts is 3" <| \() ->
+            Expect.equal 3 Recovery.defaultRetryConfig.maxAttempts
+        , test "initialDelay is 1000" <| \() ->
+            Expect.equal 1000 Recovery.defaultRetryConfig.initialDelay
+        , test "maxDelay is 10000" <| \() ->
+            Expect.equal 10000 Recovery.defaultRetryConfig.maxDelay
+        , test "backoffMultiplier is 2.0" <| \() ->
+            Expect.within (Expect.Absolute 0.001) 2.0 Recovery.defaultRetryConfig.backoffMultiplier
+        ]
+
+
+customConfigTests : Test
+customConfigTests =
+    describe "customRetryConfig"
+        [ test "sets maxAttempts" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 500
+                    , maxDelay = 30000
+                    , backoffMultiplier = 1.5
+                    }
+            in
+            Expect.equal 5 config.maxAttempts
+        , test "sets initialDelay" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 500
+                    , maxDelay = 30000
+                    , backoffMultiplier = 1.5
+                    }
+            in
+            Expect.equal 500 config.initialDelay
+        , test "sets maxDelay" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 500
+                    , maxDelay = 30000
+                    , backoffMultiplier = 1.5
+                    }
+            in
+            Expect.equal 30000 config.maxDelay
+        , test "sets backoffMultiplier" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 500
+                    , maxDelay = 30000
+                    , backoffMultiplier = 1.5
+                    }
+            in
+            Expect.within (Expect.Absolute 0.001) 1.5 config.backoffMultiplier
+        ]
+
+
+shouldRetryTests : Test
+shouldRetryTests =
+    describe "shouldRetry"
+        [ test "true when attempts remaining" <| \() ->
+            Expect.equal True (Recovery.shouldRetry Recovery.defaultRetryConfig 0)
+        , test "true on second attempt" <| \() ->
+            Expect.equal True (Recovery.shouldRetry Recovery.defaultRetryConfig 1)
+        , test "true on last allowed attempt" <| \() ->
+            Expect.equal True (Recovery.shouldRetry Recovery.defaultRetryConfig 2)
+        , test "false when at max attempts" <| \() ->
+            Expect.equal False (Recovery.shouldRetry Recovery.defaultRetryConfig 3)
+        , test "false when past max attempts" <| \() ->
+            Expect.equal False (Recovery.shouldRetry Recovery.defaultRetryConfig 5)
+        ]
+
+
+nextDelayTests : Test
+nextDelayTests =
+    describe "nextDelay"
+        [ test "first attempt uses initial delay" <| \() ->
+            Expect.equal 1000 (Recovery.nextDelay Recovery.defaultRetryConfig 0)
+        , test "second attempt doubles" <| \() ->
+            Expect.equal 2000 (Recovery.nextDelay Recovery.defaultRetryConfig 1)
+        , test "third attempt quadruples" <| \() ->
+            Expect.equal 4000 (Recovery.nextDelay Recovery.defaultRetryConfig 2)
+        , test "caps at maxDelay" <| \() ->
+            Expect.equal 10000 (Recovery.nextDelay Recovery.defaultRetryConfig 10)
+        , test "custom config respected" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 100
+                    , maxDelay = 1000
+                    , backoffMultiplier = 3.0
+                    }
+            in
+            Expect.equal 300 (Recovery.nextDelay config 1)
+        , test "custom config caps at maxDelay" <| \() ->
+            let
+                config = Recovery.customRetryConfig
+                    { maxAttempts = 5
+                    , initialDelay = 100
+                    , maxDelay = 1000
+                    , backoffMultiplier = 3.0
+                    }
+            in
+            Expect.equal 1000 (Recovery.nextDelay config 5)
+        ]
+
+
+sampleError : AppError
+sampleError =
+    Error.simple NetworkError "test"
+
+
+applyStrategyTests : Test
+applyStrategyTests =
+    describe "applyStrategy"
+        [ test "Retry returns retry action" <| \() ->
+            let
+                ( _, action ) = Recovery.applyStrategy (Retry Recovery.defaultRetryConfig) sampleError "model"
+            in
+            Expect.equal "retry" action
+        , test "Retry preserves model" <| \() ->
+            let
+                ( model, _ ) = Recovery.applyStrategy (Retry Recovery.defaultRetryConfig) sampleError "model"
+            in
+            Expect.equal "model" model
+        , test "ResetModel applies reset function" <| \() ->
+            let
+                ( model, _ ) = Recovery.applyStrategy (ResetModel (\m -> m ++ "-reset")) sampleError "model"
+            in
+            Expect.equal "model-reset" model
+        , test "ResetModel returns reset action" <| \() ->
+            let
+                ( _, action ) = Recovery.applyStrategy (ResetModel (\m -> m)) sampleError "model"
+            in
+            Expect.equal "reset" action
+        , test "Redirect returns redirect action with path" <| \() ->
+            let
+                ( _, action ) = Recovery.applyStrategy (Redirect "/home") sampleError "model"
+            in
+            Expect.equal "redirect:/home" action
+        , test "Redirect preserves model" <| \() ->
+            let
+                ( model, _ ) = Recovery.applyStrategy (Redirect "/home") sampleError "model"
+            in
+            Expect.equal "model" model
+        , test "Escalate returns escalate action" <| \() ->
+            let
+                ( _, action ) = Recovery.applyStrategy Escalate sampleError "model"
+            in
+            Expect.equal "escalate" action
+        ]

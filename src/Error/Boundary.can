@@ -1,0 +1,289 @@
+module Error.Boundary exposing
+    ( State
+    , BoundaryMsg(..)
+    , Config
+    , Recovery
+    , init
+    , update
+    , hasError
+    , currentError
+    , clearError
+    , retryCount
+    , boundary
+    , simpleBoundary
+    , defaultFallback
+    )
+
+{-| Error boundary view wrapper for Canopy applications.
+
+An error boundary wraps a view function and catches errors during
+rendering. When an error occurs, a fallback UI is displayed instead
+of crashing the application. The boundary tracks error state and
+retry counts.
+
+Since Canopy's virtual DOM rendering is pure, this module manages
+the boundary state (error tracking, retry counts) that your application
+integrates into its model and update cycle. The actual error catching
+happens at the FFI/runtime layer when view functions throw exceptions.
+
+# State
+@docs State, init, hasError, currentError, clearError, retryCount
+
+# Messages
+@docs BoundaryMsg, update
+
+# Configuration
+@docs Config, Recovery
+
+# View
+@docs boundary, simpleBoundary, defaultFallback
+-}
+
+import Basics exposing (..)
+import Error exposing (AppError, ErrorKind(..))
+import Html exposing (Html)
+import Html.Attributes as Attr
+import Html.Events as Events
+import Maybe exposing (Maybe(..))
+import String exposing (String)
+
+
+{-| The internal state of an error boundary. Tracks whether an error
+has occurred and how many retries have been attempted. Embed this
+in your application model for each error boundary you use.
+-}
+type State
+    = State
+        { error : Maybe AppError
+        , retries : Int
+        }
+
+
+{-| Messages that update the error boundary state. Your application's
+update function should handle these and pass them to `update`.
+-}
+type BoundaryMsg
+    = CatchError AppError
+    | Retry
+    | Reset
+    | Dismiss
+
+
+{-| Configuration for an error boundary.
+
+  - `id` - a unique identifier for this boundary (for debugging)
+  - `view` - the protected view function that might throw
+  - `fallback` - UI to show when an error is caught
+  - `onError` - message to send when an error occurs
+  - `maxRetries` - maximum automatic retries before giving up
+
+-}
+type alias Config model msg =
+    { id : String
+    , view : model -> Html msg
+    , fallback : AppError -> Recovery msg -> Html msg
+    , onError : AppError -> msg
+    , maxRetries : Int
+    }
+
+
+{-| Recovery actions available in the fallback UI. These are messages
+that your fallback view can trigger to attempt recovery.
+-}
+type alias Recovery msg =
+    { retry : msg
+    , reset : msg
+    , dismiss : msg
+    }
+
+
+{-| Initialize a fresh boundary state with no error and zero retries. -}
+init : State
+init =
+    State { error = Nothing, retries = 0 }
+
+
+{-| Update boundary state in response to boundary messages. Call this
+from your application's update function when you receive a BoundaryMsg.
+-}
+update : BoundaryMsg -> State -> State
+update msg (State state) =
+    case msg of
+        CatchError err ->
+            State { state | error = Just err, retries = state.retries + 1 }
+
+        Retry ->
+            State { state | error = Nothing }
+
+        Reset ->
+            State { error = Nothing, retries = 0 }
+
+        Dismiss ->
+            State { state | error = Nothing }
+
+
+{-| Check whether the boundary is currently in an error state. -}
+hasError : State -> Bool
+hasError (State state) =
+    case state.error of
+        Just _ ->
+            True
+
+        Nothing ->
+            False
+
+
+{-| Get the current error, if any. Returns Nothing when the boundary
+is in a healthy state.
+-}
+currentError : State -> Maybe AppError
+currentError (State state) =
+    state.error
+
+
+{-| Clear the error state, returning the boundary to a healthy state
+without resetting the retry counter.
+-}
+clearError : State -> State
+clearError (State state) =
+    State { state | error = Nothing }
+
+
+{-| Get the number of retries that have been attempted. Useful for
+deciding whether to show different fallback UI after multiple failures.
+-}
+retryCount : State -> Int
+retryCount (State state) =
+    state.retries
+
+
+{-| Wrap a view function in an error boundary. When the boundary state
+contains an error, the fallback UI is rendered instead of the protected
+view. When the state is healthy, the protected view renders normally.
+
+The boundary checks the state and either renders the protected view
+or the fallback. Error catching at the JavaScript level should feed
+errors into the boundary via `CatchError` messages.
+
+    boundary
+        { id = "user-profile"
+        , view = viewProfile
+        , fallback = myFallback
+        , onError = GotError
+        , maxRetries = 3
+        }
+        model.boundaryState
+        model
+-}
+boundary : Config model msg -> State -> model -> Html msg
+boundary config (State state) model =
+    case state.error of
+        Just err ->
+            let
+                recovery =
+                    { retry = config.onError (Error.simple InternalError "retry")
+                    , reset = config.onError (Error.simple InternalError "reset")
+                    , dismiss = config.onError (Error.simple InternalError "dismiss")
+                    }
+            in
+            config.fallback err recovery
+
+        Nothing ->
+            config.view model
+
+
+{-| A simplified error boundary with default fallback UI. Provides
+a quick way to add error boundaries without defining custom fallback
+views.
+
+    simpleBoundary
+        { id = "user-profile"
+        , view = viewProfile
+        , onError = GotError
+        }
+        model.boundaryState
+        model
+-}
+simpleBoundary :
+    { id : String
+    , view : model -> Html msg
+    , onError : AppError -> msg
+    }
+    -> State
+    -> model
+    -> Html msg
+simpleBoundary config (State state) model =
+    case state.error of
+        Just err ->
+            Html.map config.onError (defaultFallbackInternal err)
+
+        Nothing ->
+            config.view model
+
+
+{-| Default fallback view that displays the error message with basic
+styling. Can be used directly as a fallback or as a starting point
+for custom fallback views.
+
+Displays the error kind, message, and provides retry and reset buttons
+that trigger the corresponding Recovery messages.
+-}
+defaultFallback : AppError -> Recovery msg -> Html msg
+defaultFallback err recovery =
+    Html.div
+        [ Attr.style "border" "1px solid #e74c3c"
+        , Attr.style "padding" "16px"
+        , Attr.style "border-radius" "4px"
+        , Attr.style "background-color" "#fdf0ef"
+        , Attr.style "color" "#333"
+        ]
+        [ Html.h3
+            [ Attr.style "margin" "0 0 8px 0"
+            , Attr.style "color" "#e74c3c"
+            ]
+            [ Html.text ("Error: " ++ Error.kindToString err.kind) ]
+        , Html.p
+            [ Attr.style "margin" "0 0 12px 0" ]
+            [ Html.text err.message ]
+        , Html.div []
+            [ Html.button
+                [ Events.onClick recovery.retry
+                , Attr.style "margin-right" "8px"
+                , Attr.style "padding" "6px 12px"
+                , Attr.style "cursor" "pointer"
+                ]
+                [ Html.text "Retry" ]
+            , Html.button
+                [ Events.onClick recovery.reset
+                , Attr.style "margin-right" "8px"
+                , Attr.style "padding" "6px 12px"
+                , Attr.style "cursor" "pointer"
+                ]
+                [ Html.text "Reset" ]
+            , Html.button
+                [ Events.onClick recovery.dismiss
+                , Attr.style "padding" "6px 12px"
+                , Attr.style "cursor" "pointer"
+                ]
+                [ Html.text "Dismiss" ]
+            ]
+        ]
+
+
+{-| Internal default fallback that emits AppError messages directly.
+Used by simpleBoundary where the onError handler wraps all messages.
+-}
+defaultFallbackInternal : AppError -> Html AppError
+defaultFallbackInternal err =
+    Html.div
+        [ Attr.style "border" "1px solid #e74c3c"
+        , Attr.style "padding" "16px"
+        , Attr.style "border-radius" "4px"
+        , Attr.style "background-color" "#fdf0ef"
+        ]
+        [ Html.h3
+            [ Attr.style "color" "#e74c3c" ]
+            [ Html.text ("Error: " ++ Error.kindToString err.kind) ]
+        , Html.p []
+            [ Html.text err.message ]
+        ]

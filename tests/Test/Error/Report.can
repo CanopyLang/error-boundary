@@ -1,0 +1,370 @@
+module Test.Error.Report exposing (main, tests)
+
+{-| Tests for the Error.Report module. -}
+
+import Basics exposing (..)
+import Dict
+import Error exposing (AppError, ErrorContext, ErrorKind(..))
+import Error.Report as Report
+import Json.Encode as Encode
+import List
+import Maybe exposing (Maybe(..))
+import String
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Error.Report"
+        [ initTests
+        , queueTests
+        , flushTests
+        , pendingCountTests
+        , encodeKindTests
+        , encodeContextTests
+        , encodeTests
+        , roundTripTests
+        ]
+
+
+sampleError : AppError
+sampleError =
+    Error.simple NetworkError "Connection timeout"
+
+
+initTests : Test
+initTests =
+    describe "init"
+        [ test "starts with zero pending" <| \() ->
+            Expect.equal 0 (Report.pendingCount Report.init)
+        , test "flush on init returns empty list" <| \() ->
+            let
+                ( errors, _ ) = Report.flush Report.init
+            in
+            Expect.equal [] errors
+        ]
+
+
+queueTests : Test
+queueTests =
+    describe "queue"
+        [ test "adds error to pending" <| \() ->
+            let
+                state = Report.queue sampleError Report.init
+            in
+            Expect.equal 1 (Report.pendingCount state)
+        , test "adds multiple errors" <| \() ->
+            let
+                state =
+                    Report.init
+                        |> Report.queue sampleError
+                        |> Report.queue sampleError
+                        |> Report.queue sampleError
+            in
+            Expect.equal 3 (Report.pendingCount state)
+        , test "preserves error order on flush" <| \() ->
+            let
+                err1 = Error.simple FfiError "first"
+                err2 = Error.simple NetworkError "second"
+                state =
+                    Report.init
+                        |> Report.queue err1
+                        |> Report.queue err2
+                ( errors, _ ) = Report.flush state
+            in
+            case errors of
+                [ e1, e2 ] ->
+                    Expect.equal "first" (Error.getMessage e1)
+
+                _ ->
+                    Expect.fail "expected two errors"
+        , test "queue after flush starts fresh" <| \() ->
+            let
+                state = Report.queue sampleError Report.init
+                ( _, flushed ) = Report.flush state
+                refilled = Report.queue (Error.simple FfiError "new") flushed
+            in
+            Expect.equal 1 (Report.pendingCount refilled)
+        ]
+
+
+flushTests : Test
+flushTests =
+    describe "flush"
+        [ test "returns pending errors" <| \() ->
+            let
+                state =
+                    Report.init
+                        |> Report.queue sampleError
+                        |> Report.queue (Error.simple FfiError "bad")
+                ( errors, _ ) = Report.flush state
+            in
+            Expect.equal 2 (List.length errors)
+        , test "resets state after flush" <| \() ->
+            let
+                state = Report.queue sampleError Report.init
+                ( _, newState ) = Report.flush state
+            in
+            Expect.equal 0 (Report.pendingCount newState)
+        , test "flush on empty returns empty list" <| \() ->
+            let
+                ( errors, _ ) = Report.flush Report.init
+            in
+            Expect.equal 0 (List.length errors)
+        , test "double flush returns empty second time" <| \() ->
+            let
+                state = Report.queue sampleError Report.init
+                ( _, state2 ) = Report.flush state
+                ( errors2, _ ) = Report.flush state2
+            in
+            Expect.equal 0 (List.length errors2)
+        ]
+
+
+pendingCountTests : Test
+pendingCountTests =
+    describe "pendingCount"
+        [ test "zero on init" <| \() ->
+            Expect.equal 0 (Report.pendingCount Report.init)
+        , test "counts queued errors" <| \() ->
+            let
+                state =
+                    Report.init
+                        |> Report.queue sampleError
+                        |> Report.queue sampleError
+            in
+            Expect.equal 2 (Report.pendingCount state)
+        , test "zero after flush" <| \() ->
+            let
+                state = Report.queue sampleError Report.init
+                ( _, newState ) = Report.flush state
+            in
+            Expect.equal 0 (Report.pendingCount newState)
+        ]
+
+
+encodeKindTests : Test
+encodeKindTests =
+    describe "encodeKind"
+        [ test "FfiError encodes to string" <| \() ->
+            Expect.equal "\"FfiError\"" (Encode.encode 0 (Report.encodeKind FfiError))
+        , test "PortError encodes to string" <| \() ->
+            Expect.equal "\"PortError\"" (Encode.encode 0 (Report.encodeKind PortError))
+        , test "NetworkError encodes to string" <| \() ->
+            Expect.equal "\"NetworkError\"" (Encode.encode 0 (Report.encodeKind NetworkError))
+        , test "TimeoutError encodes to string" <| \() ->
+            Expect.equal "\"TimeoutError\"" (Encode.encode 0 (Report.encodeKind TimeoutError))
+        , test "NotFoundError encodes to string" <| \() ->
+            Expect.equal "\"NotFoundError\"" (Encode.encode 0 (Report.encodeKind NotFoundError))
+        , test "AuthError encodes to string" <| \() ->
+            Expect.equal "\"AuthError\"" (Encode.encode 0 (Report.encodeKind AuthError))
+        , test "ValidationError encodes to string" <| \() ->
+            Expect.equal "\"ValidationError\"" (Encode.encode 0 (Report.encodeKind ValidationError))
+        , test "InternalError encodes to string" <| \() ->
+            Expect.equal "\"InternalError\"" (Encode.encode 0 (Report.encodeKind InternalError))
+        , test "DecodeError encodes to object with tag" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encodeKind (DecodeError "missing field"))
+            in
+            Expect.equal True (String.contains "\"tag\":\"DecodeError\"" result)
+        , test "DecodeError includes detail" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encodeKind (DecodeError "missing field"))
+            in
+            Expect.equal True (String.contains "\"detail\":\"missing field\"" result)
+        , test "CustomError encodes to object with tag" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encodeKind (CustomError "RateLimit"))
+            in
+            Expect.equal True (String.contains "\"tag\":\"CustomError\"" result)
+        , test "CustomError includes label" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encodeKind (CustomError "RateLimit"))
+            in
+            Expect.equal True (String.contains "\"label\":\"RateLimit\"" result)
+        ]
+
+
+encodeContextTests : Test
+encodeContextTests =
+    describe "encodeContext"
+        [ test "empty context encodes to empty object" <| \() ->
+            Expect.equal "{}" (Encode.encode 0 (Report.encodeContext Error.emptyContext))
+        , test "context with component includes component key" <| \() ->
+            let
+                ctx =
+                    { component = Just "MyComp"
+                    , operation = Nothing
+                    , stackTrace = Nothing
+                    , metadata = Dict.empty
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True (String.contains "\"component\":\"MyComp\"" result)
+        , test "context with operation includes operation key" <| \() ->
+            let
+                ctx =
+                    { component = Nothing
+                    , operation = Just "load"
+                    , stackTrace = Nothing
+                    , metadata = Dict.empty
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True (String.contains "\"operation\":\"load\"" result)
+        , test "context with stackTrace includes stackTrace key" <| \() ->
+            let
+                ctx =
+                    { component = Nothing
+                    , operation = Nothing
+                    , stackTrace = Just "at line 5"
+                    , metadata = Dict.empty
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True (String.contains "\"stackTrace\":\"at line 5\"" result)
+        , test "context with metadata includes metadata object" <| \() ->
+            let
+                ctx =
+                    { component = Nothing
+                    , operation = Nothing
+                    , stackTrace = Nothing
+                    , metadata = Dict.singleton "url" "/api"
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True (String.contains "\"metadata\"" result)
+        , test "context with metadata includes key-value" <| \() ->
+            let
+                ctx =
+                    { component = Nothing
+                    , operation = Nothing
+                    , stackTrace = Nothing
+                    , metadata = Dict.singleton "url" "/api"
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True (String.contains "\"/api\"" result)
+        , test "context with all fields populated" <| \() ->
+            let
+                ctx =
+                    { component = Just "Comp"
+                    , operation = Just "op"
+                    , stackTrace = Just "stack"
+                    , metadata = Dict.singleton "k" "v"
+                    }
+                result = Encode.encode 0 (Report.encodeContext ctx)
+            in
+            Expect.equal True
+                (String.contains "component" result
+                    && String.contains "operation" result
+                    && String.contains "stackTrace" result
+                    && String.contains "metadata" result
+                )
+        ]
+
+
+encodeTests : Test
+encodeTests =
+    describe "encode"
+        [ test "includes kind field" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encode sampleError)
+            in
+            Expect.equal True (String.contains "\"kind\":\"NetworkError\"" result)
+        , test "includes message field" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encode sampleError)
+            in
+            Expect.equal True (String.contains "\"message\":\"Connection timeout\"" result)
+        , test "includes recoverable true" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encode sampleError)
+            in
+            Expect.equal True (String.contains "\"recoverable\":true" result)
+        , test "includes context field" <| \() ->
+            let
+                result = Encode.encode 0 (Report.encode sampleError)
+            in
+            Expect.equal True (String.contains "\"context\":" result)
+        , test "encodes error with metadata" <| \() ->
+            let
+                err = sampleError |> Error.addMetadata "route" "/profile"
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "/profile" result)
+        , test "encodes non-recoverable error" <| \() ->
+            let
+                err = sampleError |> Error.markRecoverable False
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "\"recoverable\":false" result)
+        , test "encodes FfiError kind" <| \() ->
+            let
+                err = Error.simple FfiError "ffi crash"
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "\"FfiError\"" result)
+        , test "encodes with component context" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addComponent "Widget"
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "Widget" result)
+        , test "encodes DecodeError" <| \() ->
+            let
+                err = Error.simple (DecodeError "path.to.field") "decode failed"
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "DecodeError" result)
+        , test "encodes CustomError" <| \() ->
+            let
+                err = Error.simple (CustomError "RateLimit") "slow down"
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True (String.contains "CustomError" result)
+        ]
+
+
+roundTripTests : Test
+roundTripTests =
+    describe "round trip"
+        [ test "encode all error kinds" <| \() ->
+            let
+                kinds =
+                    [ FfiError, PortError, NetworkError, TimeoutError
+                    , NotFoundError, AuthError, ValidationError, InternalError
+                    , DecodeError "detail", CustomError "label"
+                    ]
+                encoded = List.map (\k -> Encode.encode 0 (Report.encodeKind k)) kinds
+                allNonEmpty = List.all (\s -> String.length s > 0) encoded
+            in
+            Expect.equal True allNonEmpty
+        , test "encode complex error with all context" <| \() ->
+            let
+                err =
+                    Error.withContext
+                        { kind = FfiError
+                        , message = "crash"
+                        , component = "App"
+                        , operation = "init"
+                        }
+                        |> Error.addMetadata "key" "val"
+                        |> Error.addStackTrace "at line 1"
+                        |> Error.markRecoverable False
+                result = Encode.encode 0 (Report.encode err)
+            in
+            Expect.equal True
+                (String.contains "FfiError" result
+                    && String.contains "crash" result
+                    && String.contains "App" result
+                    && String.contains "init" result
+                    && String.contains "false" result
+                )
+        ]

@@ -1,0 +1,307 @@
+module Test.Error exposing (main, tests)
+
+{-| Tests for the Error module's core types and functions. -}
+
+import Basics exposing (..)
+import Dict
+import Error exposing (AppError, ErrorContext, ErrorKind(..))
+import Maybe exposing (Maybe(..))
+import String
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Error"
+        [ simpleTests
+        , withContextTests
+        , modifierTests
+        , accessorTests
+        , kindToStringTests
+        , toUserMessageTests
+        , toDetailedStringTests
+        , emptyContextTests
+        ]
+
+
+simpleTests : Test
+simpleTests =
+    describe "simple"
+        [ test "creates error with given kind" <| \() ->
+            Expect.equal FfiError (Error.getKind (Error.simple FfiError "test"))
+        , test "creates error with given message" <| \() ->
+            Expect.equal "test msg" (Error.getMessage (Error.simple NetworkError "test msg"))
+        , test "defaults to recoverable" <| \() ->
+            Expect.equal True (Error.isRecoverable (Error.simple NetworkError "x"))
+        , test "has empty context component" <| \() ->
+            let
+                ctx = Error.getContext (Error.simple FfiError "x")
+            in
+            Expect.equal Nothing ctx.component
+        , test "has empty context operation" <| \() ->
+            let
+                ctx = Error.getContext (Error.simple FfiError "x")
+            in
+            Expect.equal Nothing ctx.operation
+        , test "has empty context stackTrace" <| \() ->
+            let
+                ctx = Error.getContext (Error.simple FfiError "x")
+            in
+            Expect.equal Nothing ctx.stackTrace
+        , test "has empty metadata" <| \() ->
+            let
+                ctx = Error.getContext (Error.simple FfiError "x")
+            in
+            Expect.equal True (Dict.isEmpty ctx.metadata)
+        ]
+
+
+withContextTests : Test
+withContextTests =
+    describe "withContext"
+        [ test "sets kind" <| \() ->
+            let
+                err = Error.withContext
+                    { kind = DecodeError "bad json"
+                    , message = "Parse failed"
+                    , component = "Parser"
+                    , operation = "decode"
+                    }
+            in
+            Expect.equal (DecodeError "bad json") (Error.getKind err)
+        , test "sets message" <| \() ->
+            let
+                err = Error.withContext
+                    { kind = NetworkError
+                    , message = "Connection refused"
+                    , component = "Api"
+                    , operation = "fetchUser"
+                    }
+            in
+            Expect.equal "Connection refused" (Error.getMessage err)
+        , test "sets component" <| \() ->
+            let
+                ctx = Error.getContext (Error.withContext
+                    { kind = NetworkError
+                    , message = "x"
+                    , component = "UserProfile"
+                    , operation = "load"
+                    })
+            in
+            Expect.equal (Just "UserProfile") ctx.component
+        , test "sets operation" <| \() ->
+            let
+                ctx = Error.getContext (Error.withContext
+                    { kind = NetworkError
+                    , message = "x"
+                    , component = "UserProfile"
+                    , operation = "fetchData"
+                    })
+            in
+            Expect.equal (Just "fetchData") ctx.operation
+        , test "defaults to recoverable" <| \() ->
+            let
+                err = Error.withContext
+                    { kind = InternalError
+                    , message = "x"
+                    , component = "Core"
+                    , operation = "init"
+                    }
+            in
+            Expect.equal True (Error.isRecoverable err)
+        ]
+
+
+modifierTests : Test
+modifierTests =
+    describe "modifiers"
+        [ test "addMetadata adds key-value pair" <| \() ->
+            let
+                err = Error.simple NetworkError "x"
+                    |> Error.addMetadata "userId" "abc123"
+            in
+            Expect.equal (Just "abc123") (Error.getMetadata "userId" err)
+        , test "addMetadata preserves existing metadata" <| \() ->
+            let
+                err = Error.simple NetworkError "x"
+                    |> Error.addMetadata "key1" "val1"
+                    |> Error.addMetadata "key2" "val2"
+            in
+            Expect.equal (Just "val1") (Error.getMetadata "key1" err)
+        , test "addMetadata overwrites same key" <| \() ->
+            let
+                err = Error.simple NetworkError "x"
+                    |> Error.addMetadata "k" "old"
+                    |> Error.addMetadata "k" "new"
+            in
+            Expect.equal (Just "new") (Error.getMetadata "k" err)
+        , test "getMetadata returns Nothing for missing key" <| \() ->
+            Expect.equal Nothing (Error.getMetadata "missing" (Error.simple FfiError "x"))
+        , test "addStackTrace sets stack trace" <| \() ->
+            let
+                err = Error.simple FfiError "x"
+                    |> Error.addStackTrace "at line 42"
+                ctx = Error.getContext err
+            in
+            Expect.equal (Just "at line 42") ctx.stackTrace
+        , test "addComponent sets component" <| \() ->
+            let
+                err = Error.simple FfiError "x"
+                    |> Error.addComponent "MyModule"
+                ctx = Error.getContext err
+            in
+            Expect.equal (Just "MyModule") ctx.component
+        , test "addOperation sets operation" <| \() ->
+            let
+                err = Error.simple FfiError "x"
+                    |> Error.addOperation "render"
+                ctx = Error.getContext err
+            in
+            Expect.equal (Just "render") ctx.operation
+        , test "markRecoverable True" <| \() ->
+            let
+                err = Error.simple FfiError "x"
+                    |> Error.markRecoverable False
+                    |> Error.markRecoverable True
+            in
+            Expect.equal True (Error.isRecoverable err)
+        , test "markRecoverable False" <| \() ->
+            let
+                err = Error.simple InternalError "fatal"
+                    |> Error.markRecoverable False
+            in
+            Expect.equal False (Error.isRecoverable err)
+        ]
+
+
+accessorTests : Test
+accessorTests =
+    describe "accessors"
+        [ test "getKind returns the error kind" <| \() ->
+            Expect.equal TimeoutError (Error.getKind (Error.simple TimeoutError "x"))
+        , test "getMessage returns the message" <| \() ->
+            Expect.equal "hello" (Error.getMessage (Error.simple FfiError "hello"))
+        , test "getContext returns the context" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addComponent "Comp"
+                ctx = Error.getContext err
+            in
+            Expect.equal (Just "Comp") ctx.component
+        ]
+
+
+kindToStringTests : Test
+kindToStringTests =
+    describe "kindToString"
+        [ test "FfiError" <| \() ->
+            Expect.equal "FFI Error" (Error.kindToString FfiError)
+        , test "DecodeError" <| \() ->
+            Expect.equal "Decode Error" (Error.kindToString (DecodeError "x"))
+        , test "PortError" <| \() ->
+            Expect.equal "Port Error" (Error.kindToString PortError)
+        , test "NetworkError" <| \() ->
+            Expect.equal "Network Error" (Error.kindToString NetworkError)
+        , test "TimeoutError" <| \() ->
+            Expect.equal "Timeout Error" (Error.kindToString TimeoutError)
+        , test "NotFoundError" <| \() ->
+            Expect.equal "Not Found" (Error.kindToString NotFoundError)
+        , test "AuthError" <| \() ->
+            Expect.equal "Authentication Error" (Error.kindToString AuthError)
+        , test "ValidationError" <| \() ->
+            Expect.equal "Validation Error" (Error.kindToString ValidationError)
+        , test "InternalError" <| \() ->
+            Expect.equal "Internal Error" (Error.kindToString InternalError)
+        , test "CustomError" <| \() ->
+            Expect.equal "MyCustom" (Error.kindToString (CustomError "MyCustom"))
+        ]
+
+
+toUserMessageTests : Test
+toUserMessageTests =
+    describe "toUserMessage"
+        [ test "formats simple error" <| \() ->
+            Expect.equal "Network Error: Connection refused"
+                (Error.toUserMessage (Error.simple NetworkError "Connection refused"))
+        , test "formats decode error" <| \() ->
+            Expect.equal "Decode Error: Bad JSON"
+                (Error.toUserMessage (Error.simple (DecodeError "path") "Bad JSON"))
+        , test "formats custom error" <| \() ->
+            Expect.equal "Rate Limit: Too many requests"
+                (Error.toUserMessage (Error.simple (CustomError "Rate Limit") "Too many requests"))
+        ]
+
+
+toDetailedStringTests : Test
+toDetailedStringTests =
+    describe "toDetailedString"
+        [ test "includes kind and message" <| \() ->
+            let
+                result = Error.toDetailedString (Error.simple FfiError "bad call")
+            in
+            Expect.equal True (String.contains "[FFI Error] bad call" result)
+        , test "includes component when set" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addComponent "Comp"
+                result = Error.toDetailedString err
+            in
+            Expect.equal True (String.contains "component=Comp" result)
+        , test "includes operation when set" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addOperation "render"
+                result = Error.toDetailedString err
+            in
+            Expect.equal True (String.contains "operation=render" result)
+        , test "includes stack trace when set" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addStackTrace "at line 5"
+                result = Error.toDetailedString err
+            in
+            Expect.equal True (String.contains "stack=at line 5" result)
+        , test "includes metadata when set" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.addMetadata "url" "/api"
+                result = Error.toDetailedString err
+            in
+            Expect.equal True (String.contains "url=/api" result)
+        , test "includes recoverable flag true" <| \() ->
+            let
+                result = Error.toDetailedString (Error.simple FfiError "x")
+            in
+            Expect.equal True (String.contains "recoverable=true" result)
+        , test "includes recoverable flag false" <| \() ->
+            let
+                err = Error.simple FfiError "x" |> Error.markRecoverable False
+                result = Error.toDetailedString err
+            in
+            Expect.equal True (String.contains "recoverable=false" result)
+        , test "omits component when not set" <| \() ->
+            let
+                result = Error.toDetailedString (Error.simple FfiError "x")
+            in
+            Expect.equal False (String.contains "component=" result)
+        , test "omits operation when not set" <| \() ->
+            let
+                result = Error.toDetailedString (Error.simple FfiError "x")
+            in
+            Expect.equal False (String.contains "operation=" result)
+        ]
+
+
+emptyContextTests : Test
+emptyContextTests =
+    describe "emptyContext"
+        [ test "component is Nothing" <| \() ->
+            Expect.equal Nothing Error.emptyContext.component
+        , test "operation is Nothing" <| \() ->
+            Expect.equal Nothing Error.emptyContext.operation
+        , test "stackTrace is Nothing" <| \() ->
+            Expect.equal Nothing Error.emptyContext.stackTrace
+        , test "metadata is empty" <| \() ->
+            Expect.equal True (Dict.isEmpty Error.emptyContext.metadata)
+        ]

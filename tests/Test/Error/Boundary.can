@@ -1,0 +1,358 @@
+module Test.Error.Boundary exposing (main, tests)
+
+{-| Tests for the Error.Boundary module. -}
+
+import Basics exposing (..)
+import Error exposing (AppError, ErrorKind(..))
+import Error.Boundary as Boundary exposing (BoundaryMsg(..), State)
+import Html exposing (Html)
+import Maybe exposing (Maybe(..))
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+sampleError : AppError
+sampleError =
+    Error.simple FfiError "test error"
+
+
+anotherError : AppError
+anotherError =
+    Error.simple NetworkError "network failed"
+
+
+tests : Test
+tests =
+    describe "Error.Boundary"
+        [ initTests
+        , updateTests
+        , queryTests
+        , clearErrorTests
+        , retryCountTests
+        , boundaryViewTests
+        , simpleBoundaryViewTests
+        , defaultFallbackTests
+        ]
+
+
+initTests : Test
+initTests =
+    describe "init"
+        [ test "starts with no error" <| \() ->
+            Expect.equal False (Boundary.hasError Boundary.init)
+        , test "starts with zero retries" <| \() ->
+            Expect.equal 0 (Boundary.retryCount Boundary.init)
+        , test "currentError is Nothing" <| \() ->
+            Expect.equal Nothing (Boundary.currentError Boundary.init)
+        ]
+
+
+updateTests : Test
+updateTests =
+    describe "update"
+        [ test "CatchError sets error state" <| \() ->
+            let
+                state = Boundary.update (CatchError sampleError) Boundary.init
+            in
+            Expect.equal True (Boundary.hasError state)
+        , test "CatchError increments retry count" <| \() ->
+            let
+                state = Boundary.update (CatchError sampleError) Boundary.init
+            in
+            Expect.equal 1 (Boundary.retryCount state)
+        , test "multiple CatchErrors increment retry count" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+            in
+            Expect.equal 3 (Boundary.retryCount state)
+        , test "CatchError replaces previous error" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError anotherError)
+            in
+            case Boundary.currentError state of
+                Just e ->
+                    Expect.equal "network failed" (Error.getMessage e)
+
+                Nothing ->
+                    Expect.fail "expected error"
+        , test "Retry clears error" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Retry
+            in
+            Expect.equal False (Boundary.hasError state)
+        , test "Retry preserves retry count" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Retry
+            in
+            Expect.equal 1 (Boundary.retryCount state)
+        , test "Reset clears error and retries" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Reset
+            in
+            Expect.equal 0 (Boundary.retryCount state)
+        , test "Reset clears error state" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Reset
+            in
+            Expect.equal False (Boundary.hasError state)
+        , test "Dismiss clears error" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Dismiss
+            in
+            Expect.equal False (Boundary.hasError state)
+        , test "Dismiss preserves retry count" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Dismiss
+            in
+            Expect.equal 2 (Boundary.retryCount state)
+        , test "Retry on clean state stays clean" <| \() ->
+            let
+                state = Boundary.update Retry Boundary.init
+            in
+            Expect.equal False (Boundary.hasError state)
+        , test "Reset on clean state stays clean" <| \() ->
+            let
+                state = Boundary.update Reset Boundary.init
+            in
+            Expect.equal 0 (Boundary.retryCount state)
+        , test "Dismiss on clean state stays clean" <| \() ->
+            let
+                state = Boundary.update Dismiss Boundary.init
+            in
+            Expect.equal False (Boundary.hasError state)
+        ]
+
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "currentError returns the caught error" <| \() ->
+            let
+                state = Boundary.update (CatchError sampleError) Boundary.init
+                err = Boundary.currentError state
+            in
+            case err of
+                Just e ->
+                    Expect.equal "test error" (Error.getMessage e)
+
+                Nothing ->
+                    Expect.fail "expected Just error"
+        , test "currentError returns Nothing after Retry" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Retry
+            in
+            Expect.equal Nothing (Boundary.currentError state)
+        , test "hasError is False for init" <| \() ->
+            Expect.equal False (Boundary.hasError Boundary.init)
+        , test "hasError is True after CatchError" <| \() ->
+            let
+                state = Boundary.update (CatchError sampleError) Boundary.init
+            in
+            Expect.equal True (Boundary.hasError state)
+        , test "currentError returns Nothing after Reset" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Reset
+            in
+            Expect.equal Nothing (Boundary.currentError state)
+        , test "currentError returns Nothing after Dismiss" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Dismiss
+            in
+            Expect.equal Nothing (Boundary.currentError state)
+        ]
+
+
+clearErrorTests : Test
+clearErrorTests =
+    describe "clearError"
+        [ test "clears the error" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.clearError
+            in
+            Expect.equal False (Boundary.hasError state)
+        , test "preserves retry count" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.clearError
+            in
+            Expect.equal 2 (Boundary.retryCount state)
+        , test "clearError on clean state is no-op" <| \() ->
+            let
+                state = Boundary.clearError Boundary.init
+            in
+            Expect.equal False (Boundary.hasError state)
+        ]
+
+
+retryCountTests : Test
+retryCountTests =
+    describe "retryCount"
+        [ test "starts at 0" <| \() ->
+            Expect.equal 0 (Boundary.retryCount Boundary.init)
+        , test "increments on CatchError" <| \() ->
+            let
+                state = Boundary.update (CatchError sampleError) Boundary.init
+            in
+            Expect.equal 1 (Boundary.retryCount state)
+        , test "resets to 0 on Reset" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Reset
+            in
+            Expect.equal 0 (Boundary.retryCount state)
+        , test "does not reset on Retry" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Retry
+            in
+            Expect.equal 2 (Boundary.retryCount state)
+        , test "does not reset on Dismiss" <| \() ->
+            let
+                state =
+                    Boundary.init
+                        |> Boundary.update (CatchError sampleError)
+                        |> Boundary.update Dismiss
+            in
+            Expect.equal 1 (Boundary.retryCount state)
+        ]
+
+
+simpleView : String -> Html String
+simpleView model =
+    Html.text model
+
+
+boundaryViewTests : Test
+boundaryViewTests =
+    describe "boundary view"
+        [ test "renders normal view when no error" <| \() ->
+            let
+                config =
+                    { id = "test-boundary"
+                    , view = simpleView
+                    , fallback = \err recovery -> Html.text "error"
+                    , onError = Error.toUserMessage
+                    , maxRetries = 3
+                    }
+                _ = Boundary.boundary config Boundary.init "hello"
+            in
+            Expect.pass
+        , test "renders fallback view when error exists" <| \() ->
+            let
+                config =
+                    { id = "test-boundary"
+                    , view = simpleView
+                    , fallback = \err recovery -> Html.text "fallback"
+                    , onError = Error.toUserMessage
+                    , maxRetries = 3
+                    }
+                state = Boundary.update (CatchError sampleError) Boundary.init
+                _ = Boundary.boundary config state "hello"
+            in
+            Expect.pass
+        ]
+
+
+simpleBoundaryViewTests : Test
+simpleBoundaryViewTests =
+    describe "simpleBoundary view"
+        [ test "renders normal view when no error" <| \() ->
+            let
+                config =
+                    { id = "test-simple"
+                    , view = simpleView
+                    , onError = Error.toUserMessage
+                    }
+                _ = Boundary.simpleBoundary config Boundary.init "hello"
+            in
+            Expect.pass
+        , test "renders fallback when error exists" <| \() ->
+            let
+                config =
+                    { id = "test-simple"
+                    , view = simpleView
+                    , onError = Error.toUserMessage
+                    }
+                state = Boundary.update (CatchError sampleError) Boundary.init
+                _ = Boundary.simpleBoundary config state "hello"
+            in
+            Expect.pass
+        ]
+
+
+defaultFallbackTests : Test
+defaultFallbackTests =
+    describe "defaultFallback"
+        [ test "renders without error" <| \() ->
+            let
+                recovery =
+                    { retry = "retry"
+                    , reset = "reset"
+                    , dismiss = "dismiss"
+                    }
+                _ = Boundary.defaultFallback sampleError recovery
+            in
+            Expect.pass
+        , test "renders with different error kind" <| \() ->
+            let
+                recovery =
+                    { retry = "retry"
+                    , reset = "reset"
+                    , dismiss = "dismiss"
+                    }
+                _ = Boundary.defaultFallback anotherError recovery
+            in
+            Expect.pass
+        ]

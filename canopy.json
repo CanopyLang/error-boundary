@@ -1,0 +1,30 @@
+{
+    "type": "package",
+    "name": "canopy/error-boundary",
+    "summary": "Error boundaries, RemoteData, and structured error handling for Canopy apps",
+    "license": "BSD-3-Clause",
+    "version": "1.0.0",
+    "exposed-modules": {
+        "Error Handling": [
+            "Error",
+            "Error.RemoteData"
+        ],
+        "Boundaries": [
+            "Error.Boundary"
+        ],
+        "Recovery & Reporting": [
+            "Error.Recovery",
+            "Error.Report"
+        ]
+    },
+    "canopy-version": "0.19.0 <= v < 0.20.0",
+    "dependencies": {
+        "canopy/core": "1.0.0 <= v < 2.0.0",
+        "canopy/html": "1.0.0 <= v < 2.0.0",
+        "canopy/json": "1.0.0 <= v < 2.0.0",
+        "canopy/virtual-dom": "1.0.0 <= v < 2.0.0"
+    },
+    "test-dependencies": {
+        "canopy/test": "1.0.0 <= v < 2.0.0"
+    }
+}

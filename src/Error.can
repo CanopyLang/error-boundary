@@ -1,0 +1,345 @@
+module Error exposing
+    ( ErrorKind(..)
+    , AppError
+    , ErrorContext
+    , simple
+    , withContext
+    , emptyContext
+    , addMetadata
+    , addStackTrace
+    , addComponent
+    , addOperation
+    , markRecoverable
+    , toUserMessage
+    , toDetailedString
+    , kindToString
+    , isRecoverable
+    , getKind
+    , getMessage
+    , getContext
+    , getMetadata
+    )
+
+{-| Structured error types for Canopy applications.
+
+Every error carries context about where and when it occurred, enabling
+better debugging and error reporting. Errors are classified by kind so
+that recovery strategies can be selected based on error type.
+
+# Error Types
+@docs ErrorKind, AppError, ErrorContext
+
+# Creating Errors
+@docs simple, withContext, emptyContext
+
+# Modifying Errors
+@docs addMetadata, addStackTrace, addComponent, addOperation, markRecoverable
+
+# Inspecting Errors
+@docs isRecoverable, getKind, getMessage, getContext, getMetadata
+
+# Display
+@docs toUserMessage, toDetailedString, kindToString
+-}
+
+import Basics exposing (..)
+import Dict exposing (Dict)
+import Maybe exposing (Maybe(..))
+import String exposing (String)
+import List
+
+
+{-| Classification of error sources. Each variant represents a category
+of failure that an application might encounter at runtime.
+-}
+type ErrorKind
+    = FfiError
+    | DecodeError String
+    | PortError
+    | NetworkError
+    | TimeoutError
+    | NotFoundError
+    | AuthError
+    | ValidationError
+    | InternalError
+    | CustomError String
+
+
+{-| Contextual information about where and when an error occurred.
+Provides debugging details such as which component and operation
+were involved, an optional JavaScript stack trace, and arbitrary
+key-value metadata for additional context.
+-}
+type alias ErrorContext =
+    { component : Maybe String
+    , operation : Maybe String
+    , stackTrace : Maybe String
+    , metadata : Dict String String
+    }
+
+
+{-| A structured application error with full context. Carries the error
+classification, a human-readable message, contextual debugging info,
+and a flag indicating whether automatic recovery is feasible.
+-}
+type alias AppError =
+    { kind : ErrorKind
+    , message : String
+    , context : ErrorContext
+    , recoverable : Bool
+    }
+
+
+{-| An empty error context with no component, operation, stack trace, or metadata.
+Useful as a starting point when building up context incrementally.
+-}
+emptyContext : ErrorContext
+emptyContext =
+    { component = Nothing
+    , operation = Nothing
+    , stackTrace = Nothing
+    , metadata = Dict.empty
+    }
+
+
+{-| Create an error with minimal context. The error is marked as
+recoverable by default. Use `markRecoverable False` to change this.
+
+    simple NetworkError "Connection timed out"
+-}
+simple : ErrorKind -> String -> AppError
+simple kind message =
+    { kind = kind
+    , message = message
+    , context = emptyContext
+    , recoverable = True
+    }
+
+
+{-| Create an error with component and operation context pre-filled.
+
+    withContext
+        { kind = FfiError
+        , message = "TypeError in FFI call"
+        , component = "UserProfile"
+        , operation = "renderAvatar"
+        }
+-}
+withContext :
+    { kind : ErrorKind
+    , message : String
+    , component : String
+    , operation : String
+    }
+    -> AppError
+withContext config =
+    { kind = config.kind
+    , message = config.message
+    , context =
+        { component = Just config.component
+        , operation = Just config.operation
+        , stackTrace = Nothing
+        , metadata = Dict.empty
+        }
+    , recoverable = True
+    }
+
+
+{-| Add a key-value metadata pair to an error. Metadata is useful for
+attaching arbitrary debugging information like user IDs, routes, or
+request parameters.
+
+    simple NetworkError "Timeout"
+        |> addMetadata "url" "/api/users"
+        |> addMetadata "userId" "abc123"
+-}
+addMetadata : String -> String -> AppError -> AppError
+addMetadata key val error =
+    let
+        ctx = error.context
+        newCtx = { ctx | metadata = Dict.insert key val ctx.metadata }
+    in
+    { error | context = newCtx }
+
+
+{-| Attach a JavaScript stack trace to an error. Stack traces are captured
+from JavaScript exceptions when available and help locate the source of
+FFI errors.
+-}
+addStackTrace : String -> AppError -> AppError
+addStackTrace trace error =
+    let
+        ctx = error.context
+        newCtx = { ctx | stackTrace = Just trace }
+    in
+    { error | context = newCtx }
+
+
+{-| Set the component name on an error's context. Identifies which
+module or component was active when the error occurred.
+-}
+addComponent : String -> AppError -> AppError
+addComponent name error =
+    let
+        ctx = error.context
+        newCtx = { ctx | component = Just name }
+    in
+    { error | context = newCtx }
+
+
+{-| Set the operation name on an error's context. Identifies what
+operation was being performed when the error occurred.
+-}
+addOperation : String -> AppError -> AppError
+addOperation name error =
+    let
+        ctx = error.context
+        newCtx = { ctx | operation = Just name }
+    in
+    { error | context = newCtx }
+
+
+{-| Mark whether an error is recoverable. Recoverable errors can be
+retried or handled with fallback behavior. Non-recoverable errors
+typically indicate fundamental problems that require user intervention
+or a page reload.
+-}
+markRecoverable : Bool -> AppError -> AppError
+markRecoverable flag error =
+    { error | recoverable = flag }
+
+
+{-| Check whether an error is marked as recoverable. -}
+isRecoverable : AppError -> Bool
+isRecoverable error =
+    error.recoverable
+
+
+{-| Get the error kind classification. -}
+getKind : AppError -> ErrorKind
+getKind error =
+    error.kind
+
+
+{-| Get the human-readable error message. -}
+getMessage : AppError -> String
+getMessage error =
+    error.message
+
+
+{-| Get the full error context. -}
+getContext : AppError -> ErrorContext
+getContext error =
+    error.context
+
+
+{-| Get a specific metadata value by key, if present. -}
+getMetadata : String -> AppError -> Maybe String
+getMetadata key error =
+    Dict.get key error.context.metadata
+
+
+{-| Convert an error kind to a human-readable string label.
+
+    kindToString NetworkError == "Network Error"
+    kindToString (DecodeError "missing field") == "Decode Error"
+-}
+kindToString : ErrorKind -> String
+kindToString kind =
+    case kind of
+        FfiError ->
+            "FFI Error"
+
+        DecodeError _ ->
+            "Decode Error"
+
+        PortError ->
+            "Port Error"
+
+        NetworkError ->
+            "Network Error"
+
+        TimeoutError ->
+            "Timeout Error"
+
+        NotFoundError ->
+            "Not Found"
+
+        AuthError ->
+            "Authentication Error"
+
+        ValidationError ->
+            "Validation Error"
+
+        InternalError ->
+            "Internal Error"
+
+        CustomError label ->
+            label
+
+
+{-| Convert an error to a user-friendly message suitable for display
+in the UI. Avoids exposing internal details like stack traces.
+
+    toUserMessage (simple NetworkError "Connection refused")
+        == "Network Error: Connection refused"
+-}
+toUserMessage : AppError -> String
+toUserMessage error =
+    kindToString error.kind ++ ": " ++ error.message
+
+
+{-| Convert an error to a detailed string suitable for logging or
+developer debugging. Includes component, operation, stack trace,
+and all metadata when available.
+-}
+toDetailedString : AppError -> String
+toDetailedString error =
+    let
+        base =
+            "[" ++ kindToString error.kind ++ "] " ++ error.message
+
+        componentStr =
+            case error.context.component of
+                Just c ->
+                    " | component=" ++ c
+
+                Nothing ->
+                    ""
+
+        operationStr =
+            case error.context.operation of
+                Just o ->
+                    " | operation=" ++ o
+
+                Nothing ->
+                    ""
+
+        stackStr =
+            case error.context.stackTrace of
+                Just s ->
+                    " | stack=" ++ s
+
+                Nothing ->
+                    ""
+
+        metadataStr =
+            let
+                pairs = Dict.toList error.context.metadata
+            in
+            case pairs of
+                [] ->
+                    ""
+
+                _ ->
+                    " | metadata={"
+                        ++ String.join ", " (List.map (\( k, v ) -> k ++ "=" ++ v) pairs)
+                        ++ "}"
+
+        recoverableStr =
+            if error.recoverable then
+                " | recoverable=true"
+            else
+                " | recoverable=false"
+    in
+    base ++ componentStr ++ operationStr ++ stackStr ++ metadataStr ++ recoverableStr

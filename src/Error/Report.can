@@ -1,0 +1,203 @@
+module Error.Report exposing
+    ( ReportState
+    , init
+    , queue
+    , flush
+    , pendingCount
+    , encode
+    , encodeContext
+    , encodeKind
+    )
+
+{-| Error reporting and encoding for Canopy applications.
+
+Provides tools for encoding structured errors as JSON for transmission
+to external error reporting services (Sentry, Honeybadger, etc.) and
+a simple queueing mechanism to batch error reports.
+
+The actual HTTP transmission is left to the application since it requires
+effect commands (Cmd). This module handles the pure parts: encoding
+errors to JSON and managing a queue of pending reports.
+
+# Report State
+@docs ReportState, init, queue, flush, pendingCount
+
+# Encoding
+@docs encode, encodeContext, encodeKind
+-}
+
+import Basics exposing (..)
+import Dict exposing (Dict)
+import Error exposing (AppError, ErrorContext, ErrorKind(..))
+import Json.Encode as Encode
+import List
+import Maybe exposing (Maybe(..))
+import String exposing (String)
+
+
+{-| State for batching error reports. Maintains a queue of errors
+waiting to be sent. Embed this in your application model if you
+want to batch error reports.
+-}
+type ReportState
+    = ReportState
+        { pending : List AppError
+        }
+
+
+{-| Initialize an empty report state with no pending errors. -}
+init : ReportState
+init =
+    ReportState { pending = [] }
+
+
+{-| Add an error to the report queue. Returns the updated state
+with the error appended to the pending list.
+
+    queue (Error.simple Error.NetworkError "timeout") init
+-}
+queue : AppError -> ReportState -> ReportState
+queue err (ReportState state) =
+    ReportState { state | pending = state.pending ++ [ err ] }
+
+
+{-| Flush all pending errors from the queue. Returns the list of
+errors that were pending and a fresh empty state. The caller is
+responsible for sending these errors to the reporting endpoint.
+
+    ( errors, newState ) = flush reportState
+-}
+flush : ReportState -> ( List AppError, ReportState )
+flush (ReportState state) =
+    ( state.pending, init )
+
+
+{-| Get the number of errors currently queued for reporting. -}
+pendingCount : ReportState -> Int
+pendingCount (ReportState state) =
+    List.length state.pending
+
+
+{-| Encode an ErrorKind as a JSON value. Produces a string tag
+that identifies the error category.
+
+    encodeKind FfiError == Encode.string "FfiError"
+    encodeKind (DecodeError "missing field 'name'")
+        == Encode.object
+            [ ( "tag", Encode.string "DecodeError" )
+            , ( "detail", Encode.string "missing field 'name'" )
+            ]
+-}
+encodeKind : ErrorKind -> Encode.Value
+encodeKind kind =
+    case kind of
+        FfiError ->
+            Encode.string "FfiError"
+
+        DecodeError detail ->
+            Encode.object
+                [ ( "tag", Encode.string "DecodeError" )
+                , ( "detail", Encode.string detail )
+                ]
+
+        PortError ->
+            Encode.string "PortError"
+
+        NetworkError ->
+            Encode.string "NetworkError"
+
+        TimeoutError ->
+            Encode.string "TimeoutError"
+
+        NotFoundError ->
+            Encode.string "NotFoundError"
+
+        AuthError ->
+            Encode.string "AuthError"
+
+        ValidationError ->
+            Encode.string "ValidationError"
+
+        InternalError ->
+            Encode.string "InternalError"
+
+        CustomError label ->
+            Encode.object
+                [ ( "tag", Encode.string "CustomError" )
+                , ( "label", Encode.string label )
+                ]
+
+
+{-| Encode an ErrorContext as a JSON value. Includes all available
+context fields; omits fields that are Nothing.
+-}
+encodeContext : ErrorContext -> Encode.Value
+encodeContext ctx =
+    let
+        componentFields =
+            encodeMaybeField "component" ctx.component
+
+        operationFields =
+            encodeMaybeField "operation" ctx.operation
+
+        stackTraceFields =
+            encodeMaybeField "stackTrace" ctx.stackTrace
+
+        metadataFields =
+            encodeMetadataField ctx.metadata
+
+        fields =
+            componentFields ++ operationFields ++ stackTraceFields ++ metadataFields
+    in
+    Encode.object fields
+
+
+{-| Encode a Maybe String field as a list of zero or one JSON pairs. -}
+encodeMaybeField : String -> Maybe String -> List ( String, Encode.Value )
+encodeMaybeField key maybeVal =
+    case maybeVal of
+        Just val ->
+            [ ( key, Encode.string val ) ]
+
+        Nothing ->
+            []
+
+
+{-| Encode a metadata Dict as a list of zero or one JSON pairs. -}
+encodeMetadataField : Dict String String -> List ( String, Encode.Value )
+encodeMetadataField metadata =
+    let
+        pairs = Dict.toList metadata
+    in
+    case pairs of
+        [] ->
+            []
+
+        _ ->
+            let
+                jsonPairs =
+                    List.map (encodeMetadataPair) pairs
+            in
+            [ ( "metadata", Encode.object jsonPairs ) ]
+
+
+{-| Encode a single metadata key-value pair. -}
+encodeMetadataPair : ( String, String ) -> ( String, Encode.Value )
+encodeMetadataPair ( k, v ) =
+    ( k, Encode.string v )
+
+
+{-| Encode a full AppError as a JSON value suitable for sending to
+an error reporting service. Produces an object with kind, message,
+context, and recoverable fields.
+
+    encode (Error.simple Error.NetworkError "timeout")
+-}
+encode : AppError -> Encode.Value
+encode err =
+    Encode.object
+        [ ( "kind", encodeKind err.kind )
+        , ( "message", Encode.string err.message )
+        , ( "context", encodeContext err.context )
+        , ( "recoverable", Encode.bool err.recoverable )
+        ]
