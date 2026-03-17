@@ -40,12 +40,15 @@ happens at the FFI/runtime layer when view functions throw exceptions.
 -}
 
 import Basics exposing (..)
+import Dict
 import Error exposing (AppError, ErrorKind(..))
 import Html exposing (Html)
 import Html.Attributes as Attr
 import Html.Events as Events
 import Maybe exposing (Maybe(..))
 import String exposing (String)
+
+foreign import javascript "external/boundary.js" as BoundaryFFI
 
 
 {-| The internal state of an error boundary. Tracks whether an error
@@ -75,6 +78,7 @@ type BoundaryMsg
   - `view` - the protected view function that might throw
   - `fallback` - UI to show when an error is caught
   - `onError` - message to send when an error occurs
+  - `onBoundaryMsg` - translates recovery actions (Retry, Reset, Dismiss) into your app's msg type
   - `maxRetries` - maximum automatic retries before giving up
 
 -}
@@ -83,6 +87,7 @@ type alias Config model msg =
     , view : model -> Html msg
     , fallback : AppError -> Recovery msg -> Html msg
     , onError : AppError -> msg
+    , onBoundaryMsg : BoundaryMsg -> msg
     , maxRetries : Int
     }
 
@@ -159,17 +164,16 @@ retryCount (State state) =
 
 {-| Wrap a view function in an error boundary. When the boundary state
 contains an error, the fallback UI is rendered instead of the protected
-view. When the state is healthy, the protected view renders normally.
-
-The boundary checks the state and either renders the protected view
-or the fallback. Error catching at the JavaScript level should feed
-errors into the boundary via `CatchError` messages.
+view. When the state is healthy, the protected view is called inside a
+try/catch at the FFI layer — if it throws, the error is caught and the
+fallback UI is rendered.
 
     boundary
         { id = "user-profile"
         , view = viewProfile
         , fallback = myFallback
         , onError = GotError
+        , onBoundaryMsg = GotBoundaryMsg
         , maxRetries = 3
         }
         model.boundaryState
@@ -179,17 +183,28 @@ boundary : Config model msg -> State -> model -> Html msg
 boundary config (State state) model =
     case state.error of
         Just err ->
-            let
-                recovery =
-                    { retry = config.onError (Error.simple InternalError "retry")
-                    , reset = config.onError (Error.simple InternalError "reset")
-                    , dismiss = config.onError (Error.simple InternalError "dismiss")
-                    }
-            in
-            config.fallback err recovery
+            renderFallback config err
 
         Nothing ->
-            config.view model
+            case BoundaryFFI.tryView config.view config.id model of
+                Ok html ->
+                    html
+
+                Err info ->
+                    let
+                        appError =
+                            { kind = FfiError
+                            , message = info.message
+                            , context =
+                                { component = Just config.id
+                                , operation = Just "view"
+                                , stackTrace = Just info.stack
+                                , metadata = Dict.empty
+                                }
+                            , recoverable = True
+                            }
+                    in
+                    renderFallback config appError
 
 
 {-| A simplified error boundary with default fallback UI. Provides
@@ -200,6 +215,7 @@ views.
         { id = "user-profile"
         , view = viewProfile
         , onError = GotError
+        , onBoundaryMsg = GotBoundaryMsg
         }
         model.boundaryState
         model
@@ -208,6 +224,7 @@ simpleBoundary :
     { id : String
     , view : model -> Html msg
     , onError : AppError -> msg
+    , onBoundaryMsg : BoundaryMsg -> msg
     }
     -> State
     -> model
@@ -215,10 +232,42 @@ simpleBoundary :
 simpleBoundary config (State state) model =
     case state.error of
         Just err ->
-            Html.map config.onError (defaultFallbackInternal err)
+            renderSimpleFallback config err
 
         Nothing ->
-            config.view model
+            case BoundaryFFI.tryView config.view config.id model of
+                Ok html ->
+                    html
+
+                Err info ->
+                    let
+                        appError =
+                            { kind = FfiError
+                            , message = info.message
+                            , context =
+                                { component = Just config.id
+                                , operation = Just "view"
+                                , stackTrace = Just info.stack
+                                , metadata = Dict.empty
+                                }
+                            , recoverable = True
+                            }
+                    in
+                    renderSimpleFallback config appError
+
+
+{-| Build recovery actions and render the configured fallback for a given error.
+-}
+renderFallback : Config model msg -> AppError -> Html msg
+renderFallback config err =
+    let
+        recovery =
+            { retry = config.onBoundaryMsg Retry
+            , reset = config.onBoundaryMsg Reset
+            , dismiss = config.onBoundaryMsg Dismiss
+            }
+    in
+    config.fallback err recovery
 
 
 {-| Default fallback view that displays the error message with basic
@@ -270,20 +319,20 @@ defaultFallback err recovery =
         ]
 
 
-{-| Internal default fallback that emits AppError messages directly.
-Used by simpleBoundary where the onError handler wraps all messages.
+{-| Build recovery actions and render the default fallback for simpleBoundary.
 -}
-defaultFallbackInternal : AppError -> Html AppError
-defaultFallbackInternal err =
-    Html.div
-        [ Attr.style "border" "1px solid #e74c3c"
-        , Attr.style "padding" "16px"
-        , Attr.style "border-radius" "4px"
-        , Attr.style "background-color" "#fdf0ef"
-        ]
-        [ Html.h3
-            [ Attr.style "color" "#e74c3c" ]
-            [ Html.text ("Error: " ++ Error.kindToString err.kind) ]
-        , Html.p []
-            [ Html.text err.message ]
-        ]
+renderSimpleFallback :
+    { a
+        | onBoundaryMsg : BoundaryMsg -> msg
+    }
+    -> AppError
+    -> Html msg
+renderSimpleFallback config err =
+    let
+        recovery =
+            { retry = config.onBoundaryMsg Retry
+            , reset = config.onBoundaryMsg Reset
+            , dismiss = config.onBoundaryMsg Dismiss
+            }
+    in
+    defaultFallback err recovery

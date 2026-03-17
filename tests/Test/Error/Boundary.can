@@ -269,6 +269,22 @@ retryCountTests =
         ]
 
 
+boundaryMsgToString : BoundaryMsg -> String
+boundaryMsgToString msg =
+    case msg of
+        CatchError _ ->
+            "catch"
+
+        Retry ->
+            "retry"
+
+        Reset ->
+            "reset"
+
+        Dismiss ->
+            "dismiss"
+
+
 simpleView : String -> Html String
 simpleView model =
     Html.text model
@@ -284,6 +300,7 @@ boundaryViewTests =
                     , view = simpleView
                     , fallback = \err recovery -> Html.text "error"
                     , onError = Error.toUserMessage
+                    , onBoundaryMsg = boundaryMsgToString
                     , maxRetries = 3
                     }
                 _ = Boundary.boundary config Boundary.init "hello"
@@ -296,6 +313,7 @@ boundaryViewTests =
                     , view = simpleView
                     , fallback = \err recovery -> Html.text "fallback"
                     , onError = Error.toUserMessage
+                    , onBoundaryMsg = boundaryMsgToString
                     , maxRetries = 3
                     }
                 state = Boundary.update (CatchError sampleError) Boundary.init
@@ -314,6 +332,7 @@ simpleBoundaryViewTests =
                     { id = "test-simple"
                     , view = simpleView
                     , onError = Error.toUserMessage
+                    , onBoundaryMsg = boundaryMsgToString
                     }
                 _ = Boundary.simpleBoundary config Boundary.init "hello"
             in
@@ -324,6 +343,7 @@ simpleBoundaryViewTests =
                     { id = "test-simple"
                     , view = simpleView
                     , onError = Error.toUserMessage
+                    , onBoundaryMsg = boundaryMsgToString
                     }
                 state = Boundary.update (CatchError sampleError) Boundary.init
                 _ = Boundary.simpleBoundary config state "hello"
