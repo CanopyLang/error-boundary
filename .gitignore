@@ -1,5 +1,9 @@
 canopy-stuff/
 elm-stuff/
 node_modules/
+output/
 *.dat
+*.elco
+*.log
+.DS_Store
 *~
