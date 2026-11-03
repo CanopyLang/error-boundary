@@ -279,10 +279,11 @@ handleErrorWithRecovery error model =
 
 ## RemoteData Pattern
 
-Use `Error.RemoteData` to model async data lifecycle:
+Model the async data lifecycle with `RemoteData` from `canopy/remote-data`, and render it with `Error.RemoteData.view`:
 
 ```canopy
-import Error.RemoteData as RemoteData exposing (RemoteData(..))
+import Error.RemoteData
+import RemoteData exposing (RemoteData(..))
 
 type alias Model =
     { users : RemoteData Http.Error (List User)
@@ -290,7 +291,7 @@ type alias Model =
 
 viewUsers : Model -> Html Msg
 viewUsers model =
-    RemoteData.view
+    Error.RemoteData.view
         { notAsked = Html.text "Click to load users"
         , loading = Html.text "Loading..."
         , failure = \err -> Html.text ("Error: " ++ httpErrorToString err)

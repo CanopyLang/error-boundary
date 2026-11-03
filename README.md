@@ -1,6 +1,6 @@
 # canopy/error-boundary
 
-Error boundaries, RemoteData, and structured error handling for Canopy applications.
+Error boundaries, a `RemoteData` view helper, and structured error handling for Canopy applications.
 
 ## Overview
 
@@ -39,16 +39,17 @@ Error.toDetailedString err   -- "[Network Error] Connection timed out | componen
 
 ### Error.RemoteData
 
-`RemoteData` encodes the four states of an async operation directly in the type system, preventing impossible states like "loading with an error" or "success without data".
+`view` renders the shared `RemoteData` type from [`canopy/remote-data`](../remote-data), with one branch per state. The type and its helpers (`map`, `map2`, `andThen`, `withDefault`, `unwrap`, ...) are in the `RemoteData` module. `Reloading` renders the `loading` branch.
 
 ```canopy
-import Error.RemoteData as RD exposing (RemoteData(..))
+import Error.RemoteData
+import RemoteData exposing (RemoteData(..))
 
 type alias Model =
     { users : RemoteData String (List User) }
 
 -- In your view
-RD.view
+Error.RemoteData.view
     { notAsked = button [ onClick LoadUsers ] [ text "Load" ]
     , loading = div [] [ text "Loading..." ]
     , failure = \err -> div [] [ text err ]
@@ -57,11 +58,7 @@ RD.view
     model.users
 
 -- Combining multiple async values
-RD.map2 Tuple.pair model.users model.posts
-
--- Chaining
-model.users
-    |> RD.andThen (\users -> fetchDetails users)
+RemoteData.map2 Tuple.pair model.users model.posts
 ```
 
 ### Error.Boundary

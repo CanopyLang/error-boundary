@@ -1,15 +1,16 @@
 module Test.Error.RemoteData exposing (main, tests)
 
-{-| Tests for the Error.RemoteData module. -}
+{-| Tests for Error.RemoteData. The RemoteData algebra itself is tested in
+canopy/remote-data.
+-}
 
 import Basics exposing (..)
-import Error.RemoteData as RD exposing (RemoteData(..))
-import List
-import Maybe exposing (Maybe(..))
-import Result exposing (Result(..))
+import Error.RemoteData
+import Expect
+import Html exposing (Html)
+import RemoteData exposing (RemoteData(..))
 import String
 import Test exposing (Test, describe, test)
-import Expect
 
 
 main : Test
@@ -17,302 +18,29 @@ main =
     tests
 
 
+render : RemoteData String Int -> Html msg
+render =
+    Error.RemoteData.view
+        { notAsked = Html.text "idle"
+        , loading = Html.text "loading"
+        , failure = \e -> Html.text ("error: " ++ e)
+        , success = \n -> Html.text ("got " ++ String.fromInt n)
+        }
+
+
 tests : Test
 tests =
-    describe "Error.RemoteData"
-        [ mapTests
-        , mapErrorTests
-        , mapBothTests
-        , andMapTests
-        , andThenTests
-        , map2Tests
-        , map3Tests
-        , toMaybeTests
-        , toResultTests
-        , fromResultTests
-        , succeedFailTests
-        , withDefaultTests
-        , unwrapTests
-        , predicateTests
-        , mergeTests
-        , toLoadingTests
-        , appendTests
-        ]
-
-
-mapTests : Test
-mapTests =
-    describe "map"
-        [ test "maps over Success" <| \() ->
-            Expect.equal (Success 10) (RD.map (\x -> x * 2) (Success 5))
-        , test "passes through NotAsked" <| \() ->
-            Expect.equal NotAsked (RD.map (\x -> x * 2) NotAsked)
-        , test "passes through Loading" <| \() ->
-            Expect.equal Loading (RD.map (\x -> x * 2) Loading)
-        , test "passes through Failure" <| \() ->
-            Expect.equal (Failure "err") (RD.map (\x -> x * 2) (Failure "err"))
-        ]
-
-
-mapErrorTests : Test
-mapErrorTests =
-    describe "mapError"
-        [ test "maps over Failure" <| \() ->
-            Expect.equal (Failure "ERR") (RD.mapError String.toUpper (Failure "err"))
-        , test "passes through Success" <| \() ->
-            Expect.equal (Success 42) (RD.mapError String.toUpper (Success 42))
-        , test "passes through NotAsked" <| \() ->
-            Expect.equal NotAsked (RD.mapError String.toUpper NotAsked)
-        , test "passes through Loading" <| \() ->
-            Expect.equal Loading (RD.mapError String.toUpper Loading)
-        ]
-
-
-mapBothTests : Test
-mapBothTests =
-    describe "mapBoth"
-        [ test "maps success value" <| \() ->
-            Expect.equal (Success 5) (RD.mapBoth String.toUpper String.length (Success "hello"))
-        , test "maps error value" <| \() ->
-            Expect.equal (Failure "BAD") (RD.mapBoth String.toUpper String.length (Failure "bad"))
-        , test "passes through NotAsked" <| \() ->
-            Expect.equal NotAsked (RD.mapBoth String.toUpper String.length NotAsked)
-        , test "passes through Loading" <| \() ->
-            Expect.equal Loading (RD.mapBoth String.toUpper String.length Loading)
-        ]
-
-
-andMapTests : Test
-andMapTests =
-    describe "andMap"
-        [ test "applies function to value" <| \() ->
-            Expect.equal (Success 7)
-                (RD.andMap (Success 3) (Success (\x -> x + 4)))
-        , test "Failure function propagates" <| \() ->
-            Expect.equal (Failure "err")
-                (RD.andMap (Success 3) (Failure "err"))
-        , test "Loading function propagates" <| \() ->
-            Expect.equal Loading
-                (RD.andMap (Success 3) Loading)
-        , test "NotAsked function propagates" <| \() ->
-            Expect.equal NotAsked
-                (RD.andMap (Success 3) NotAsked)
-        , test "Failure value propagates when function is Success" <| \() ->
-            Expect.equal (Failure "val err")
-                (RD.andMap (Failure "val err") (Success (\x -> x + 1)))
-        ]
-
-
-andThenTests : Test
-andThenTests =
-    describe "andThen"
-        [ test "chains Success" <| \() ->
-            Expect.equal (Success 10)
-                (RD.andThen (\x -> Success (x * 2)) (Success 5))
-        , test "chains to Failure" <| \() ->
-            Expect.equal (Failure "too small")
-                (RD.andThen (\x -> if x > 10 then Success x else Failure "too small") (Success 5))
-        , test "passes through NotAsked" <| \() ->
-            Expect.equal NotAsked
-                (RD.andThen (\x -> Success (x * 2)) NotAsked)
-        , test "passes through Loading" <| \() ->
-            Expect.equal Loading
-                (RD.andThen (\x -> Success (x * 2)) Loading)
-        , test "passes through Failure" <| \() ->
-            Expect.equal (Failure "err")
-                (RD.andThen (\x -> Success (x * 2)) (Failure "err"))
-        ]
-
-
-map2Tests : Test
-map2Tests =
-    describe "map2"
-        [ test "applies function to two successes" <| \() ->
-            Expect.equal (Success 5) (RD.map2 (+) (Success 2) (Success 3))
-        , test "first Failure wins" <| \() ->
-            Expect.equal (Failure "a") (RD.map2 (+) (Failure "a") (Success 3))
-        , test "second Failure when first succeeds" <| \() ->
-            Expect.equal (Failure "b") (RD.map2 (+) (Success 2) (Failure "b"))
-        , test "Loading propagates" <| \() ->
-            Expect.equal Loading (RD.map2 (+) Loading (Success 3))
-        ]
-
-
-map3Tests : Test
-map3Tests =
-    describe "map3"
-        [ test "applies function to three successes" <| \() ->
-            let
-                add3 a b c = a + b + c
-            in
-            Expect.equal (Success 6) (RD.map3 add3 (Success 1) (Success 2) (Success 3))
-        , test "Failure propagates" <| \() ->
-            let
-                add3 a b c = a + b + c
-            in
-            Expect.equal (Failure "x") (RD.map3 add3 (Success 1) (Failure "x") (Success 3))
-        ]
-
-
-toMaybeTests : Test
-toMaybeTests =
-    describe "toMaybe"
-        [ test "Success returns Just" <| \() ->
-            Expect.equal (Just 42) (RD.toMaybe (Success 42))
-        , test "Failure returns Nothing" <| \() ->
-            Expect.equal Nothing (RD.toMaybe (Failure "err"))
-        , test "Loading returns Nothing" <| \() ->
-            Expect.equal Nothing (RD.toMaybe Loading)
-        , test "NotAsked returns Nothing" <| \() ->
-            Expect.equal Nothing (RD.toMaybe NotAsked)
-        ]
-
-
-toResultTests : Test
-toResultTests =
-    describe "toResult"
-        [ test "Success returns Just Ok" <| \() ->
-            Expect.equal (Just (Ok 42)) (RD.toResult (Success 42))
-        , test "Failure returns Just Err" <| \() ->
-            Expect.equal (Just (Err "err")) (RD.toResult (Failure "err"))
-        , test "Loading returns Nothing" <| \() ->
-            Expect.equal Nothing (RD.toResult Loading)
-        , test "NotAsked returns Nothing" <| \() ->
-            Expect.equal Nothing (RD.toResult NotAsked)
-        ]
-
-
-fromResultTests : Test
-fromResultTests =
-    describe "fromResult"
-        [ test "Ok becomes Success" <| \() ->
-            Expect.equal (Success 42) (RD.fromResult (Ok 42))
-        , test "Err becomes Failure" <| \() ->
-            Expect.equal (Failure "err") (RD.fromResult (Err "err"))
-        ]
-
-
-succeedFailTests : Test
-succeedFailTests =
-    describe "succeed and fail"
-        [ test "succeed creates Success" <| \() ->
-            Expect.equal (Success 42) (RD.succeed 42)
-        , test "fail creates Failure" <| \() ->
-            Expect.equal (Failure "bad") (RD.fail "bad")
-        ]
-
-
-withDefaultTests : Test
-withDefaultTests =
-    describe "withDefault"
-        [ test "returns value on Success" <| \() ->
-            Expect.equal 42 (RD.withDefault 0 (Success 42))
-        , test "returns default on Failure" <| \() ->
-            Expect.equal 0 (RD.withDefault 0 (Failure "err"))
-        , test "returns default on Loading" <| \() ->
-            Expect.equal 0 (RD.withDefault 0 Loading)
-        , test "returns default on NotAsked" <| \() ->
-            Expect.equal 0 (RD.withDefault 0 NotAsked)
-        ]
-
-
-unwrapTests : Test
-unwrapTests =
-    describe "unwrap"
-        [ test "calls onSuccess for Success" <| \() ->
-            Expect.equal "got 42"
-                (RD.unwrap "default" (\_ -> "error") (\x -> "got " ++ String.fromInt x) (Success 42))
-        , test "calls onError for Failure" <| \() ->
-            Expect.equal "error: bad"
-                (RD.unwrap "default" (\e -> "error: " ++ e) (\_ -> "ok") (Failure "bad"))
-        , test "returns default for Loading" <| \() ->
-            Expect.equal "default"
-                (RD.unwrap "default" (\_ -> "error") (\_ -> "ok") Loading)
-        , test "returns default for NotAsked" <| \() ->
-            Expect.equal "default"
-                (RD.unwrap "default" (\_ -> "error") (\_ -> "ok") NotAsked)
-        ]
-
-
-predicateTests : Test
-predicateTests =
-    describe "predicates"
-        [ test "isNotAsked on NotAsked" <| \() ->
-            Expect.equal True (RD.isNotAsked NotAsked)
-        , test "isNotAsked on Success" <| \() ->
-            Expect.equal False (RD.isNotAsked (Success 1))
-        , test "isLoading on Loading" <| \() ->
-            Expect.equal True (RD.isLoading Loading)
-        , test "isLoading on NotAsked" <| \() ->
-            Expect.equal False (RD.isLoading NotAsked)
-        , test "isFailure on Failure" <| \() ->
-            Expect.equal True (RD.isFailure (Failure "x"))
-        , test "isFailure on Success" <| \() ->
-            Expect.equal False (RD.isFailure (Success 1))
-        , test "isSuccess on Success" <| \() ->
-            Expect.equal True (RD.isSuccess (Success 1))
-        , test "isSuccess on Failure" <| \() ->
-            Expect.equal False (RD.isSuccess (Failure "x"))
-        , test "isSuccess on Loading" <| \() ->
-            Expect.equal False (RD.isSuccess Loading)
-        , test "isSuccess on NotAsked" <| \() ->
-            Expect.equal False (RD.isSuccess NotAsked)
-        , test "isNotAsked on Loading" <| \() ->
-            Expect.equal False (RD.isNotAsked Loading)
-        , test "isNotAsked on Failure" <| \() ->
-            Expect.equal False (RD.isNotAsked (Failure "x"))
-        , test "isLoading on Success" <| \() ->
-            Expect.equal False (RD.isLoading (Success 1))
-        , test "isLoading on Failure" <| \() ->
-            Expect.equal False (RD.isLoading (Failure "x"))
-        , test "isFailure on NotAsked" <| \() ->
-            Expect.equal False (RD.isFailure NotAsked)
-        , test "isFailure on Loading" <| \() ->
-            Expect.equal False (RD.isFailure Loading)
-        ]
-
-
-mergeTests : Test
-mergeTests =
-    describe "merge"
-        [ test "merges two successes" <| \() ->
-            Expect.equal (Success ( 1, "a" )) (RD.merge (Success 1) (Success "a"))
-        , test "first failure wins" <| \() ->
-            Expect.equal (Failure "x") (RD.merge (Failure "x") (Success "a"))
-        , test "second failure when first succeeds" <| \() ->
-            Expect.equal (Failure "y") (RD.merge (Success 1) (Failure "y"))
-        , test "Loading propagates" <| \() ->
-            Expect.equal Loading (RD.merge Loading (Success "a"))
-        ]
-
-
-toLoadingTests : Test
-toLoadingTests =
-    describe "toLoading"
-        [ test "Success becomes Loading" <| \() ->
-            Expect.equal Loading (RD.toLoading (Success 42))
-        , test "NotAsked becomes Loading" <| \() ->
-            Expect.equal Loading (RD.toLoading NotAsked)
-        , test "Failure becomes Loading" <| \() ->
-            Expect.equal Loading (RD.toLoading (Failure "x"))
-        , test "Loading stays Loading" <| \() ->
-            Expect.equal Loading (RD.toLoading Loading)
-        ]
-
-
-appendTests : Test
-appendTests =
-    describe "append"
-        [ test "appends two success lists" <| \() ->
-            Expect.equal (Success [1, 2, 3, 4])
-                (RD.append (Success [1, 2]) (Success [3, 4]))
-        , test "Failure propagates" <| \() ->
-            Expect.equal (Failure "err")
-                (RD.append (Failure "err") (Success [3, 4]))
-        , test "Loading propagates" <| \() ->
-            Expect.equal Loading
-                (RD.append Loading (Success [3, 4]))
-        , test "appends empty lists" <| \() ->
-            Expect.equal (Success [1, 2])
-                (RD.append (Success [1, 2]) (Success []))
+    describe "Error.RemoteData.view"
+        [ test "renders NotAsked" <| \() ->
+            Expect.equal (Html.text "idle") (render NotAsked)
+        , test "renders Loading" <| \() ->
+            Expect.equal (Html.text "loading") (render Loading)
+        , test "renders Reloading with the loading branch" <| \() ->
+            Expect.equal (Html.text "loading") (render (Reloading 1))
+        , test "renders Failure with the error" <| \() ->
+            Expect.equal (Html.text "error: bad") (render (Failure "bad"))
+        , test "renders Success with the data" <| \() ->
+            Expect.equal (Html.text "got 42") (render (Success 42))
+        , test "Success and Failure render differently" <| \() ->
+            Expect.notEqual (render (Success 1)) (render (Failure "x"))
         ]
